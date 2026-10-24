@@ -1,0 +1,190 @@
+# State manager: decides which state wins, once a second and on every event.
+# The table itself (names, priorities, timeouts) is in reactor.h.
+
+globals:
+  # The winning state: an index from reactor::State, or -1 before the first pass.
+  - id: current_state
+    type: int
+    initial_value: "-1"
+  # millis() when current_state last changed. Drives ring animations.
+  - id: state_since
+    type: uint32_t
+    initial_value: "0"
+  # millis() when the reactor last woke. Drives the boot-up sequence.
+  - id: woke_at
+    type: uint32_t
+    initial_value: "0"
+  # Set when the display needs redrawing.
+  - id: dirty
+    type: bool
+    initial_value: "true"
+  # A tap during sleep keeps the reactor awake for a while.
+  - id: tap_wake
+    type: bool
+    initial_value: "false"
+  - id: tap_wake_start
+    type: uint32_t
+    initial_value: "0"
+  # Idle page: 0 = reactor core (after each wake), 1 = watch.
+  - id: idle_page
+    type: int
+    initial_value: "0"
+  # millis() when Home Assistant was last connected.
+  - id: ha_seen
+    type: uint32_t
+    initial_value: "0"
+
+script:
+  # Works out the winning state and asks for a redraw when anything changed.
+  - id: evaluate
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          const uint32_t now = millis();
+
+          // 1. Alerts end on their own timeouts.
+          reactor::expire(now);
+
+          // 2. Alerts also end when Home Assistant has been gone for a minute.
+          if (api::global_api_server->is_connected_with_state_subscription()) {
+            id(ha_seen) = now;
+          } else if (reactor::any_active() && (now - id(ha_seen)) > 60000) {
+            ESP_LOGI("reactor", "Home Assistant link lost, clearing alerts");
+            reactor::clear_all();
+          }
+
+          // 3. Night sleep. Needs a valid clock, so with no Wi-Fi the reactor stays awake.
+          bool in_window = false;
+          auto t = id(device_clock).now();
+          if (t.is_valid()) {
+            const int minute = t.hour * 60 + t.minute;
+            const int start = ${sleep_start_hour} * 60 + ${sleep_start_minute};
+            const int end = ${sleep_end_hour} * 60 + ${sleep_end_minute};
+            in_window = start <= end ? (minute >= start && minute < end) : (minute >= start || minute < end);
+          }
+          const size_t mode = id(sleep_mode).active_index().value_or(0);  // 0 Auto, 1 Awake, 2 Asleep
+          bool asleep = mode == 2 || (mode == 0 && in_window);
+          if (id(tap_wake) && (!asleep || (now - id(tap_wake_start)) > ${tap_wake_minutes} * 60000UL)) {
+            id(tap_wake) = false;
+          }
+          if (id(tap_wake)) asleep = false;
+
+          // 4. Highest-priority alert wins, then idle or asleep. Mute hides alerts.
+          const int alert = id(mute_switch).state ? -1 : reactor::top_alert();
+          const int winner = alert >= 0 ? alert : (asleep ? (int) reactor::ASLEEP : (int) reactor::IDLE);
+          if (winner != id(current_state)) {
+            if (id(current_state) == -1 || id(current_state) == reactor::ASLEEP) {
+              id(woke_at) = now;
+              id(idle_page) = 0;
+            }
+            ESP_LOGI("reactor", "state %d -> %d", id(current_state), winner);
+            id(current_state) = winner;
+            id(state_since) = now;
+            id(dirty) = true;
+          }
+          if (reactor::content_changed) {
+            reactor::content_changed = false;
+            id(dirty) = true;
+          }
+
+          // 5. Idle page: the core plays its wake-up sequence, then the watch stays.
+          //    The watch needs the time, so until the clock is set the core stays.
+          if (winner == reactor::IDLE && id(idle_page) == 0 && t.is_valid() &&
+              (now - id(woke_at)) > ${core_wake_seconds} * 1000UL) {
+            id(idle_page) = 1;
+            id(dirty) = true;
+          }
+      - if:
+          condition:
+            lambda: return id(dirty);
+          then:
+            - lambda: id(dirty) = false;
+            - script.execute: render
+
+  # A tap on the housing.
+  - id: touch_tap
+    then:
+      - lambda: |-
+          if (id(current_state) == reactor::ASLEEP) {
+            id(tap_wake) = true;
+            id(tap_wake_start) = millis();
+          } else {
+            reactor::acknowledge();
+          }
+      - script.execute: evaluate
+
+interval:
+  - interval: 1s
+    then:
+      - script.execute: evaluate
+
+# Touch gestures. This adds to the housing_touch sensor defined in hardware.yaml.
+binary_sensor:
+  - id: !extend housing_touch
+    on_click:
+      - min_length: 30ms
+        max_length: 700ms
+        then:
+          - script.execute: touch_tap
+      - min_length: 1s
+        max_length: 10s
+        then:
+          - switch.toggle: mute_switch
+
+# ---- settings, saved to flash ----
+
+select:
+  - platform: template
+    id: skin_select
+    name: "Skin"
+    icon: mdi:palette
+    options:
+      - "Cyan"
+      - "Ice white"
+      - "Amber"
+    initial_option: "Cyan"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: apply_skin
+
+  - platform: template
+    id: sleep_mode
+    name: "Sleep mode"
+    icon: mdi:sleep
+    options:
+      - "Auto"
+      - "Awake"
+      - "Asleep"
+    initial_option: "Auto"
+    optimistic: true
+    restore_value: true
+    on_value:
+      - script.execute: evaluate
+
+switch:
+  - platform: template
+    id: mute_switch
+    name: "Mute"
+    icon: mdi:bell-off
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - script.execute: evaluate
+    on_turn_off:
+      - script.execute: evaluate
+
+number:
+  # Seconds per idle page once data pages rotate with the watch. Unused until then.
+  - platform: template
+    id: page_time
+    name: "Page time"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 5
+    max_value: 120
+    step: 5
+    initial_value: 15
+    optimistic: true
+    restore_value: true

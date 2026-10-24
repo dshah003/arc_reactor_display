@@ -1,0 +1,801 @@
+# Screen renderer: LVGL pages and the script that shows the right one.
+#
+#   core_page   idle, after each wake: the animated reactor core
+#   watch_page  idle, once the core has settled: time and date inside the core's rings
+#   alert_page  one layout for every alert, filled in from reactor.h
+#   worklog_page  the worklog alert: counts, progress and up to three titles
+#   sleep_page  black
+
+globals:
+  # Which page is on screen: 0 core, 1 clock, 2 alert, 3 sleep, 4 worklog, -1 none yet.
+  - id: shown_page
+    type: int
+    initial_value: "-1"
+  # The worklog view on screen: reactor::WL_OPEN, WL_DONE or WL_COUNTS.
+  - id: worklog_view_shown
+    type: int
+    initial_value: "-1"
+  # millis() when the core page last came on screen. Drives its draw-in and settle.
+  - id: core_since
+    type: uint32_t
+    initial_value: "0"
+  # millis() when the watch page last came on screen. Drives its draw-in and the segment drift.
+  - id: watch_since
+    type: uint32_t
+    initial_value: "0"
+  # The watch's seconds position in degrees clockwise from 12, and the segments' drift.
+  - id: watch_deg
+    type: int
+    initial_value: "0"
+  - id: watch_turn
+    type: int
+    initial_value: "0"
+
+lvgl:
+  displays:
+    - reactor_display
+  # A quarter-screen buffer fits in RAM without PSRAM.
+  buffer_size: 25%
+  pages:
+    - id: core_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        # Outer ring of 120 fine dots (a meter whose ticks are 2 px squares).
+        - meter:
+            id: ring_dots
+            align: CENTER
+            width: 228
+            height: 228
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            hidden: true
+            scales:
+              - id: dot_scale
+                range_from: 0
+                range_to: 120
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 121
+                  width: 2
+                  length: 2
+                  color: 0x00C8FF
+        # Soft scanning highlight that sits behind the tick band.
+        - arc:
+            id: sweep
+            align: CENTER
+            width: 200
+            height: 200
+            start_angle: 0
+            end_angle: 40
+            rotation: 270
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 8
+            indicator:
+              arc_opa: TRANSP
+        # Fine tick band, 72 ticks. Drawn once; it never redraws while the core is idle.
+        - meter:
+            id: ticks_band
+            align: CENTER
+            width: 200
+            height: 200
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            hidden: true
+            scales:
+              - id: tick_scale
+                range_from: 0
+                range_to: 72
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 73
+                  width: 1
+                  length: 8
+                  color: 0x00C8FF
+        # The core: a rotating point cloud, plotted into this canvas by the animation interval.
+        - canvas:
+            id: core_cloud
+            align: CENTER
+            width: 100
+            height: 100
+        # Outer pair of thin segments, turning clockwise.
+        - arc:
+            id: seg_a
+            align: CENTER
+            width: 176
+            height: 176
+            start_angle: 0
+            end_angle: 100
+            rotation: 30
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 3
+            indicator:
+              arc_opa: TRANSP
+        - arc:
+            id: seg_b
+            align: CENTER
+            width: 176
+            height: 176
+            start_angle: 0
+            end_angle: 100
+            rotation: 210
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 3
+            indicator:
+              arc_opa: TRANSP
+        # Inner pair, turning the other way.
+        - arc:
+            id: seg_c
+            align: CENTER
+            width: 148
+            height: 148
+            start_angle: 0
+            end_angle: 70
+            rotation: 300
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 2
+            indicator:
+              arc_opa: TRANSP
+        - arc:
+            id: seg_d
+            align: CENTER
+            width: 148
+            height: 148
+            start_angle: 0
+            end_angle: 70
+            rotation: 120
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 2
+            indicator:
+              arc_opa: TRANSP
+        # Inner ring that breathes.
+        - arc:
+            id: inner_ring
+            align: CENTER
+            width: 116
+            height: 116
+            start_angle: 0
+            end_angle: 360
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 2
+            indicator:
+              arc_opa: TRANSP
+
+    # The watch: the core's outer dots, tick band and segments around the time.
+    # The rings sit where the settled core left them, so the hand-over looks continuous.
+    # Moving parts change their start and end angles, not their rotation, so LVGL
+    # redraws only the slice that moved.
+    - id: watch_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        - meter:
+            id: watch_dots
+            align: CENTER
+            width: 228
+            height: 228
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scales:
+              - id: watch_dot_scale
+                range_from: 0
+                range_to: 120
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 121
+                  width: 2
+                  length: 2
+                  color: 0x00C8FF
+        # Seconds sweep: a soft 40 degree trail behind the second, under the tick band.
+        - arc:
+            id: watch_sweep
+            align: CENTER
+            width: 200
+            height: 200
+            start_angle: 320
+            end_angle: 0
+            rotation: 270
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 8
+            indicator:
+              arc_opa: TRANSP
+        # Minute ticks, then longer hour ticks over them.
+        - meter:
+            id: watch_minutes
+            align: CENTER
+            width: 200
+            height: 200
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scales:
+              - id: watch_minute_scale
+                range_from: 0
+                range_to: 60
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 61
+                  width: 1
+                  length: 6
+                  color: 0x00C8FF
+        - meter:
+            id: watch_hours
+            align: CENTER
+            width: 200
+            height: 200
+            bg_opa: TRANSP
+            border_width: 0
+            pad_all: 0
+            scales:
+              - id: watch_hour_scale
+                range_from: 0
+                range_to: 12
+                angle_range: 360
+                rotation: 270
+                ticks:
+                  count: 13
+                  width: 2
+                  length: 12
+                  color: 0x00C8FF
+        # Seconds head: a bright 3 degree mark at the front of the sweep.
+        - arc:
+            id: watch_head
+            align: CENTER
+            width: 200
+            height: 200
+            start_angle: 357
+            end_angle: 0
+            rotation: 270
+            arc_color: 0x00C8FF
+            arc_opa: TRANSP
+            arc_width: 8
+            indicator:
+              arc_opa: TRANSP
+        # The core's outer segment pair, drifting slowly the other way.
+        - arc:
+            id: watch_seg_a
+            align: CENTER
+            width: 176
+            height: 176
+            start_angle: 210
+            end_angle: 310
+            rotation: 0
+            arc_color: 0x00C8FF
+            arc_width: 3
+            indicator:
+              arc_opa: TRANSP
+        - arc:
+            id: watch_seg_b
+            align: CENTER
+            width: 176
+            height: 176
+            start_angle: 30
+            end_angle: 130
+            rotation: 0
+            arc_color: 0x00C8FF
+            arc_width: 3
+            indicator:
+              arc_opa: TRANSP
+        - label:
+            id: clock_time
+            align: CENTER
+            y: -14
+            text: "--:--"
+            text_font: montserrat_48
+            text_color: 0xFFFFFF
+        - label:
+            id: clock_date
+            align: CENTER
+            y: 26
+            text: ""
+            text_font: montserrat_16
+            text_color: 0x9CA3AF
+        # A small version of the core's point cloud below the date.
+        - canvas:
+            id: watch_cloud
+            align: CENTER
+            y: 60
+            width: 36
+            height: 36
+
+    - id: alert_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        - arc:
+            id: alert_ring
+            align: CENTER
+            width: 232
+            height: 232
+            start_angle: 0
+            end_angle: 360
+            rotation: 270
+            value: 100
+            arc_color: 0x1F2937
+            arc_width: 10
+            indicator:
+              arc_color: 0xFFA000
+              arc_width: 10
+        - label:
+            id: alert_symbol
+            align: CENTER
+            y: -38
+            text: ""
+            text_font: montserrat_48
+            text_color: 0xFFA000
+        - label:
+            id: alert_title
+            align: CENTER
+            y: 22
+            width: 180
+            long_mode: DOT
+            text_align: CENTER
+            text: ""
+            text_font: montserrat_24
+            text_color: 0xFFFFFF
+        - label:
+            id: alert_subtitle
+            align: CENTER
+            y: 52
+            text: ""
+            text_font: montserrat_16
+            text_color: 0x9CA3AF
+
+    # Fixed widths keep each line inside the circle; DOT adds "..." if a title is still too wide.
+    - id: worklog_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        # done / (done + open).
+        - arc:
+            id: worklog_ring
+            align: CENTER
+            width: 232
+            height: 232
+            start_angle: 0
+            end_angle: 360
+            rotation: 270
+            value: 0
+            arc_color: 0x1F2937
+            arc_width: 10
+            indicator:
+              arc_color: 0x20E060
+              arc_width: 10
+        - label:
+            id: worklog_header
+            align: CENTER
+            y: -74
+            text: "WORK LOG"
+            text_font: montserrat_16
+            text_color: 0x00C8FF
+        - label:
+            id: worklog_counts
+            align: CENTER
+            y: -52
+            text: ""
+            text_font: montserrat_16
+            text_color: 0x9CA3AF
+        - label:
+            id: worklog_tag
+            align: CENTER
+            y: -24
+            text: ""
+            text_font: montserrat_16
+            text_color: 0x00C8FF
+        - label:
+            id: worklog_line_1
+            align: CENTER
+            y: 2
+            width: 190
+            long_mode: DOT
+            text_align: CENTER
+            text: ""
+            text_font: montserrat_16
+            text_color: 0xFFFFFF
+        - label:
+            id: worklog_line_2
+            align: CENTER
+            y: 28
+            width: 186
+            long_mode: DOT
+            text_align: CENTER
+            text: ""
+            text_font: montserrat_16
+            text_color: 0xFFFFFF
+        - label:
+            id: worklog_line_3
+            align: CENTER
+            y: 54
+            width: 170
+            long_mode: DOT
+            text_align: CENTER
+            text: ""
+            text_font: montserrat_16
+            text_color: 0xFFFFFF
+
+    - id: sleep_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+
+script:
+  # Shows the page for the winning state. Called by evaluate when something changed.
+  - id: render
+    mode: restart
+    then:
+      - if:
+          condition:
+            lambda: return id(current_state) == reactor::ASLEEP;
+          then:
+            # Let the ring fade first, then go black.
+            - delay: 1300ms
+            - lvgl.page.show: sleep_page
+            - lambda: id(shown_page) = 3;
+          else:
+            - if:
+                condition:
+                  lambda: return id(current_state) == reactor::IDLE;
+                then:
+                  - if:
+                      condition:
+                        lambda: return id(idle_page) == 1;
+                      then:
+                        # The time, date and sweep fade in; see the watch animation interval.
+                        - lambda: id(watch_since) = millis();
+                        - lvgl.widget.update:
+                            id: [clock_time, clock_date]
+                            text_opa: TRANSP
+                        - lvgl.widget.update:
+                            id: [watch_sweep, watch_head]
+                            arc_opa: TRANSP
+                        - script.execute: update_clock
+                        - lvgl.page.show: watch_page
+                        - lambda: id(shown_page) = 1;
+                      else:
+                        - lambda: id(core_since) = millis();
+                        - lvgl.widget.hide: ticks_band
+                        - lvgl.widget.hide: ring_dots
+                        - lvgl.page.show: core_page
+                        - lambda: id(shown_page) = 0;
+                else:
+                  - if:
+                      condition:
+                        lambda: return id(current_state) == reactor::WORKLOG;
+                      then:
+                        - script.execute: update_worklog
+                        - lvgl.page.show: worklog_page
+                        - lambda: id(shown_page) = 4;
+                      else:
+                        - lvgl.arc.update:
+                            id: alert_ring
+                            value: !lambda return reactor::arc_value_of(id(current_state));
+                            indicator:
+                              arc_color: !lambda |-
+                                return lv_color_hex(reactor::rgb_of(id(current_state), (int) id(skin_select).active_index().value_or(0)));
+                        - lvgl.label.update:
+                            id: alert_symbol
+                            text: !lambda return reactor::symbol_of(id(current_state));
+                            text_color: !lambda |-
+                              return lv_color_hex(reactor::rgb_of(id(current_state), (int) id(skin_select).active_index().value_or(0)));
+                        - lvgl.label.update:
+                            id: alert_title
+                            text: !lambda return reactor::title_of(id(current_state));
+                        - lvgl.label.update:
+                            id: alert_subtitle
+                            text: !lambda return reactor::subtitle_of(id(current_state));
+                        - lvgl.page.show: alert_page
+                        - lambda: id(shown_page) = 2;
+
+  # The worklog page, for the view that is due now. Reads only the parsed buffers in reactor.h.
+  - id: update_worklog
+    then:
+      - lambda: id(worklog_view_shown) = reactor::worklog_view(millis() - id(state_since));
+      - lvgl.arc.update:
+          id: worklog_ring
+          value: !lambda return reactor::worklog_progress();
+      - lvgl.label.update:
+          id: [worklog_header, worklog_tag]
+          text_color: !lambda |-
+            return lv_color_hex(reactor::worklog_rgb(id(worklog_view_shown), (int) id(skin_select).active_index().value_or(0)));
+      - lvgl.label.update:
+          id: worklog_counts
+          text: !lambda return reactor::worklog_counts();
+      - lvgl.label.update:
+          id: worklog_tag
+          text: !lambda return reactor::worklog_tag(id(worklog_view_shown));
+      - lvgl.label.update:
+          id: worklog_line_1
+          text: !lambda return reactor::worklog_line(id(worklog_view_shown), 0);
+      - lvgl.label.update:
+          id: worklog_line_2
+          text: !lambda return reactor::worklog_line(id(worklog_view_shown), 1);
+      - lvgl.label.update:
+          id: worklog_line_3
+          text: !lambda return reactor::worklog_line(id(worklog_view_shown), 2);
+
+  - id: update_clock
+    then:
+      - lvgl.label.update:
+          id: clock_time
+          text: !lambda |-
+            auto t = id(device_clock).now();
+            return t.is_valid() ? t.strftime("${time_format}") : std::string("--:--");
+      - lvgl.label.update:
+          id: clock_date
+          text: !lambda |-
+            auto t = id(device_clock).now();
+            return t.is_valid() ? t.strftime("%a %d %b") : std::string("");
+
+  # Recolours the core and watch pages when the skin changes.
+  # (The point clouds read the skin every frame, so they need nothing here.)
+  - id: apply_skin
+    then:
+      - lvgl.arc.update:
+          id: [sweep, seg_a, seg_b, seg_c, seg_d, inner_ring, watch_sweep, watch_head, watch_seg_a, watch_seg_b]
+          arc_color: !lambda return lv_color_hex(reactor::skin_rgb((int) id(skin_select).active_index().value_or(0)));
+      # The tick and dot colours live on the scale children, which have no update action.
+      - lambda: |-
+          const lv_color_t c = lv_color_hex(reactor::skin_rgb((int) id(skin_select).active_index().value_or(0)));
+          lv_obj_set_style_line_color(id(tick_scale), c, LV_PART_ITEMS);
+          lv_obj_set_style_line_color(id(dot_scale), c, LV_PART_ITEMS);
+          lv_obj_set_style_line_color(id(watch_dot_scale), c, LV_PART_ITEMS);
+          lv_obj_set_style_line_color(id(watch_minute_scale), c, LV_PART_ITEMS);
+          lv_obj_set_style_line_color(id(watch_hour_scale), c, LV_PART_ITEMS);
+      - if:
+          condition:
+            lambda: return id(shown_page) == 4;
+          then:
+            - script.execute: update_worklog
+
+interval:
+  # Core animation, 10 frames a second, only while the core page is showing.
+  # The rings draw in over 1.5 s, move for about 20 s with an ease-out, then rest.
+  # The point cloud keeps turning slowly, at 5 frames a second once settled.
+  - interval: 100ms
+    then:
+      - if:
+          condition:
+            lambda: return id(shown_page) == 0;
+          then:
+            - if:
+                condition:
+                  lambda: return (millis() - id(core_since)) >= 200 && (millis() - id(core_since)) < 300;
+                then:
+                  - lvgl.widget.show: ring_dots
+            - if:
+                condition:
+                  lambda: return (millis() - id(core_since)) >= 400 && (millis() - id(core_since)) < 500;
+                then:
+                  - lvgl.widget.show: ticks_band
+            - if:
+                condition:
+                  lambda: return (millis() - id(core_since)) < 21000;
+                then:
+                  # Draw-in: opacities are staggered from the outside to the core.
+                  - lvgl.widget.update:
+                      id: sweep
+                      arc_opa: !lambda return (int) (255 * 0.28f * reactor::ramp(millis() - id(core_since), 200, 400));
+                  - lvgl.widget.update:
+                      id: [seg_a, seg_b]
+                      arc_opa: !lambda return (int) (255 * reactor::ramp(millis() - id(core_since), 400, 400));
+                  - lvgl.widget.update:
+                      id: [seg_c, seg_d]
+                      arc_opa: !lambda return (int) (255 * 0.7f * reactor::ramp(millis() - id(core_since), 600, 400));
+                  # Motion, eased so that everything comes to rest at the same pose.
+                  - lvgl.arc.update:
+                      id: sweep
+                      rotation: !lambda return (int) (((int) (270 + 1080.0f * reactor::ease_out((millis() - id(core_since)) / 20000.0f))) % 360);
+                  - lvgl.arc.update:
+                      id: seg_a
+                      rotation: !lambda return (int) (((int) (30 + 540.0f * reactor::ease_out((millis() - id(core_since)) / 20000.0f))) % 360);
+                  - lvgl.arc.update:
+                      id: seg_b
+                      rotation: !lambda return (int) (((int) (210 + 540.0f * reactor::ease_out((millis() - id(core_since)) / 20000.0f))) % 360);
+                  - lvgl.arc.update:
+                      id: seg_c
+                      rotation: !lambda return (int) (((int) (300 - 360.0f * reactor::ease_out((millis() - id(core_since)) / 20000.0f) + 360)) % 360);
+                  - lvgl.arc.update:
+                      id: seg_d
+                      rotation: !lambda return (int) (((int) (120 - 360.0f * reactor::ease_out((millis() - id(core_since)) / 20000.0f) + 360)) % 360);
+            # Always: the inner ring breathes.
+            - lvgl.widget.update:
+                id: inner_ring
+                arc_opa: !lambda |-
+                  const uint32_t m = millis() - id(core_since);
+                  return (int) (255 * reactor::ramp(m, 800, 400) * (0.45f + 0.2f * reactor::wave(m, 5000)));
+            # The point cloud: about 110 points on a tilted sphere, far side dimmer and smaller.
+            # Plotted with raw canvas calls because the canvas actions only take fixed points.
+            - if:
+                condition:
+                  lambda: |-
+                    const uint32_t m = millis() - id(core_since);
+                    return m < 21000 || ((millis() / 100) % 2) == 0;
+                then:
+                  - lambda: |-
+                      static const int N = 110;
+                      static float sx[N], sy[N], sz[N];
+                      static bool ready = false;
+                      if (!ready) {
+                        for (int i = 0; i < N; i++) {
+                          const float y = 1.0f - 2.0f * (i + 0.5f) / N;
+                          const float r = sqrtf(1.0f - y * y);
+                          const float th = i * 2.39996323f;  // golden angle
+                          sx[i] = cosf(th) * r;
+                          sy[i] = y;
+                          sz[i] = sinf(th) * r;
+                        }
+                        ready = true;
+                      }
+                      lv_obj_t *cv = id(core_cloud);
+                      const uint32_t m = millis() - id(core_since);
+                      const uint32_t rgb = reactor::skin_rgb((int) id(skin_select).active_index().value_or(0));
+                      const float fade = reactor::ramp(m, 1000, 600);
+                      const float breath = reactor::wave(m, 5000);
+                      const float R = 38.0f + 3.0f * breath;
+                      // Fast at first, easing to a slow drift (0.25 rad/s).
+                      const float a = 0.25f * (m / 1000.0f) + 18.85f * reactor::ease_out(m / 20000.0f);
+                      const float ca = cosf(a), sa = sinf(a), ct = cosf(0.4f), st = sinf(0.4f);
+                      lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
+                      for (int pass = 0; pass < 2; pass++) {
+                        for (int i = 0; i < N; i++) {
+                          const float x1 = sx[i] * ca + sz[i] * sa;
+                          const float z1 = -sx[i] * sa + sz[i] * ca;
+                          const float y2 = sy[i] * ct - z1 * st;
+                          const float z2 = sy[i] * st + z1 * ct;
+                          const float d = 0.5f * (z2 + 1.0f);  // 0 far side, 1 near side
+                          if ((pass == 0) != (d < 0.5f))
+                            continue;
+                          const float tw = 0.8f + 0.2f * sinf(m / 300.0f + i * 1.7f);
+                          const float k = (0.15f + 0.85f * d) * fade * tw;
+                          if (k < 0.03f)
+                            continue;
+                          const lv_color_t c = lv_color_make((uint8_t) (((rgb >> 16) & 0xFF) * k),
+                                                             (uint8_t) (((rgb >> 8) & 0xFF) * k),
+                                                             (uint8_t) ((rgb & 0xFF) * k));
+                          const int px = (int) (50.0f + R * x1 + 0.5f);
+                          const int py = (int) (50.0f + R * y2 + 0.5f);
+                          const int size = d > 0.6f ? 2 : 1;
+                          for (int dy = 0; dy < size; dy++)
+                            for (int dx = 0; dx < size; dx++)
+                              if (px + dx >= 0 && px + dx < 100 && py + dy >= 0 && py + dy < 100)
+                                lv_canvas_set_px(cv, px + dx, py + dy, c, LV_OPA_COVER);
+                        }
+                      }
+                      // Bright nucleus.
+                      const float nk = fade * (0.7f + 0.3f * breath);
+                      const lv_color_t nc = lv_color_make((uint8_t) (255 * nk), (uint8_t) (255 * nk), (uint8_t) (255 * nk));
+                      for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++)
+                          lv_canvas_set_px(cv, 50 + dx, 50 + dy, nc, LV_OPA_COVER);
+  # Worklog: swap between the open and done views every 8 s.
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(shown_page) == 4 && id(current_state) == reactor::WORKLOG && reactor::worklog_view(millis() - id(state_since)) != id(worklog_view_shown);
+          then:
+            - script.execute: update_worklog
+  # Watch animation, 6 frames a second while the watch is showing.
+  # The seconds sweep moves one degree a frame, the segments drift 2 degrees a second
+  # the other way, and the small cloud turns. The draw-in takes the first 1.2 s.
+  - interval: 167ms
+    then:
+      - if:
+          condition:
+            lambda: return id(shown_page) == 1;
+          then:
+            - lambda: |-
+                // The clock only gives whole seconds, so the sweep counts frames between them.
+                static int last_sec = -1;
+                static uint32_t sec_ms = 0;
+                auto t = id(device_clock).now();
+                const int sec = t.is_valid() ? t.second : 0;
+                if (sec != last_sec) {
+                  last_sec = sec;
+                  sec_ms = millis();
+                }
+                const uint32_t sub = (millis() - sec_ms) / 167;
+                id(watch_deg) = (sec * 6 + (int) (sub > 5 ? 5 : sub)) % 360;
+                id(watch_turn) = (360 - (int) (((millis() - id(watch_since)) / 500) % 360)) % 360;
+            - if:
+                condition:
+                  lambda: return (millis() - id(watch_since)) < 1300;
+                then:
+                  - lvgl.widget.update:
+                      id: clock_time
+                      text_opa: !lambda return (int) (255 * reactor::ramp(millis() - id(watch_since), 100, 500));
+                  - lvgl.widget.update:
+                      id: clock_date
+                      text_opa: !lambda return (int) (255 * reactor::ramp(millis() - id(watch_since), 300, 500));
+                  - lvgl.widget.update:
+                      id: watch_sweep
+                      arc_opa: !lambda return (int) (255 * 0.28f * reactor::ramp(millis() - id(watch_since), 500, 600));
+                  - lvgl.widget.update:
+                      id: watch_head
+                      arc_opa: !lambda return (int) (255 * reactor::ramp(millis() - id(watch_since), 500, 600));
+            - lvgl.arc.update:
+                id: watch_sweep
+                start_angle: !lambda return (id(watch_deg) + 320) % 360;
+                end_angle: !lambda return id(watch_deg);
+            - lvgl.arc.update:
+                id: watch_head
+                start_angle: !lambda return (id(watch_deg) + 357) % 360;
+                end_angle: !lambda return id(watch_deg);
+            - lvgl.arc.update:
+                id: watch_seg_a
+                start_angle: !lambda return (210 + id(watch_turn)) % 360;
+                end_angle: !lambda return (310 + id(watch_turn)) % 360;
+            - lvgl.arc.update:
+                id: watch_seg_b
+                start_angle: !lambda return (30 + id(watch_turn)) % 360;
+                end_angle: !lambda return (130 + id(watch_turn)) % 360;
+            # The small cloud: the core's sphere with fewer points, one pixel each.
+            - lambda: |-
+                static const int N = 44;
+                static float sx[N], sy[N], sz[N];
+                static bool ready = false;
+                if (!ready) {
+                  for (int i = 0; i < N; i++) {
+                    const float y = 1.0f - 2.0f * (i + 0.5f) / N;
+                    const float r = sqrtf(1.0f - y * y);
+                    const float th = i * 2.39996323f;  // golden angle
+                    sx[i] = cosf(th) * r;
+                    sy[i] = y;
+                    sz[i] = sinf(th) * r;
+                  }
+                  ready = true;
+                }
+                lv_obj_t *cv = id(watch_cloud);
+                const uint32_t m = millis() - id(watch_since);
+                const uint32_t rgb = reactor::skin_rgb((int) id(skin_select).active_index().value_or(0));
+                const float fade = reactor::ramp(m, 0, 600);
+                const float breath = reactor::wave(m, 5000);
+                const float R = 13.0f + 1.5f * breath;
+                const float a = 0.5f * (m / 1000.0f);
+                const float ca = cosf(a), sa = sinf(a), ct = cosf(0.4f), st = sinf(0.4f);
+                lv_canvas_fill_bg(cv, lv_color_black(), LV_OPA_COVER);
+                for (int i = 0; i < N; i++) {
+                  const float x1 = sx[i] * ca + sz[i] * sa;
+                  const float z1 = -sx[i] * sa + sz[i] * ca;
+                  const float y2 = sy[i] * ct - z1 * st;
+                  const float z2 = sy[i] * st + z1 * ct;
+                  const float k = (0.15f + 0.85f * 0.5f * (z2 + 1.0f)) * fade;
+                  if (k < 0.03f)
+                    continue;
+                  const int px = (int) (18.0f + R * x1 + 0.5f);
+                  const int py = (int) (18.0f + R * y2 + 0.5f);
+                  if (px >= 0 && px < 36 && py >= 0 && py < 36)
+                    lv_canvas_set_px(cv, px, py,
+                                     lv_color_make((uint8_t) (((rgb >> 16) & 0xFF) * k), (uint8_t) (((rgb >> 8) & 0xFF) * k),
+                                                   (uint8_t) ((rgb & 0xFF) * k)),
+                                     LV_OPA_COVER);
+                }
+                const float nk = fade * (0.7f + 0.3f * breath);
+                lv_canvas_set_px(cv, 18, 18, lv_color_make((uint8_t) (255 * nk), (uint8_t) (255 * nk), (uint8_t) (255 * nk)),
+                                 LV_OPA_COVER);
+  # Keep the watch's time current.
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: return id(shown_page) == 1;
+          then:
+            - script.execute: update_clock

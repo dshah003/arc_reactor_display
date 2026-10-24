@@ -1,0 +1,98 @@
+# Wiring test. Flash this first.
+#
+#   esphome run bringup.yaml
+#
+# What you should see:
+#   Ring     steps through red, green, blue, then white, one second each
+#   Display  "ARC REACTOR" and "wiring OK" inside a cyan circle
+#   Log      a line of raw touch readings every few hundred ms; the number
+#            changes when you touch the housing wire
+#
+# It uses the same device name as the real firmware, so once this is on the
+# board you can flash arc-reactor.yaml over Wi-Fi.
+
+substitutions:
+  name: arc-reactor
+  friendly_name: Arc Reactor
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  on_boot:
+    priority: -100
+    then:
+      - light.turn_on:
+          id: reactor_ring
+          effect: Wiring test
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    # Wi-Fi updates are protected with the API key below.
+    encryption: {}
+
+api:
+  reboot_timeout: 0s
+  encryption:
+    key: !secret api_key
+
+packages:
+  hardware: !include packages/hardware.yaml
+
+# Print raw touch readings so you can pick a threshold.
+esp32_touch:
+  setup_mode: true
+
+light:
+  - id: !extend reactor_ring
+    effects:
+      - addressable_lambda:
+          name: Wiring test
+          update_interval: 100ms
+          lambda: |-
+            static const Color steps[] = {Color(255, 0, 0), Color(0, 255, 0), Color(0, 0, 255), Color(255, 255, 255)};
+            it.all() = steps[(millis() / 1000) % 4];
+
+lvgl:
+  displays:
+    - reactor_display
+  buffer_size: 25%
+  pages:
+    - id: test_page
+      bg_color: 0x000000
+      bg_opa: COVER
+      scrollable: false
+      widgets:
+        - arc:
+            align: CENTER
+            width: 232
+            height: 232
+            start_angle: 0
+            end_angle: 360
+            arc_color: 0x00C8FF
+            arc_width: 6
+            indicator:
+              arc_opa: TRANSP
+        - label:
+            align: CENTER
+            y: -14
+            text: "ARC REACTOR"
+            text_font: montserrat_24
+            text_color: 0xFFFFFF
+        - label:
+            align: CENTER
+            y: 20
+            text: "wiring OK"
+            text_font: montserrat_16
+            text_color: 0x00C8FF

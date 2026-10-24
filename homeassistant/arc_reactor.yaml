@@ -1,0 +1,80 @@
+# Home Assistant side of the Arc Reactor.
+#
+# Each automation turns a webhook into one call to the reactor.
+# To use it as a package, add this to configuration.yaml and restart:
+#
+#   homeassistant:
+#     packages:
+#       arc_reactor: !include arc_reactor.yaml
+#
+# Or copy the automations into your own automations.yaml.
+
+automation:
+  # curl -X POST http://HA_HOST:8123/api/webhook/reactor-attention
+  - id: reactor_claude_attention
+    alias: "Reactor: Claude needs attention"
+    triggers:
+      - trigger: webhook
+        webhook_id: reactor-attention
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - action: esphome.arc_reactor_set_state
+        data:
+          name: attention
+          timeout_s: 0
+          label: ""
+          value: 0
+
+  # curl -X POST http://HA_HOST:8123/api/webhook/reactor-done
+  # Finishing also ends "attention": after a permission prompt is approved,
+  # no new prompt arrives to clear it, and it would hide the DONE flash.
+  - id: reactor_claude_done
+    alias: "Reactor: Claude finished"
+    triggers:
+      - trigger: webhook
+        webhook_id: reactor-done
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - action: esphome.arc_reactor_clear_state
+        data:
+          name: attention
+      - action: esphome.arc_reactor_set_state
+        data:
+          name: task_done
+          timeout_s: 0
+          label: ""
+          value: 0
+
+  # curl -X POST http://HA_HOST:8123/api/webhook/reactor-clear
+  - id: reactor_claude_clear
+    alias: "Reactor: clear Claude alert"
+    triggers:
+      - trigger: webhook
+        webhook_id: reactor-clear
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - action: esphome.arc_reactor_clear_state
+        data:
+          name: attention
+
+  # Any state, from JSON. Only "name" is required:
+  #   curl -X POST -H "Content-Type: application/json" \
+  #     -d '{"name": "pipeline_failed", "label": "my-project"}' \
+  #     http://HA_HOST:8123/api/webhook/reactor-state
+  - id: reactor_generic_state
+    alias: "Reactor: set any state"
+    triggers:
+      - trigger: webhook
+        webhook_id: reactor-state
+        allowed_methods: [POST]
+        local_only: true
+    actions:
+      - action: esphome.arc_reactor_set_state
+        data:
+          name: "{{ trigger.json.name }}"
+          timeout_s: "{{ trigger.json.timeout_s | default(0) | int }}"
+          label: "{{ trigger.json.label | default('') }}"
+          value: "{{ trigger.json.value | default(0) | int }}"

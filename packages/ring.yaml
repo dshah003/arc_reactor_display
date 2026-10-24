@@ -1,0 +1,94 @@
+# Ring renderer: one effect that draws whatever state is winning.
+# This adds to the reactor_ring light defined in hardware.yaml.
+
+light:
+  - id: !extend reactor_ring
+    effects:
+      - addressable_lambda:
+          name: Reactor
+          update_interval: 33ms
+          lambda: |-
+            const uint32_t now = millis();
+            const int state = id(current_state);
+            const uint32_t age = now - id(state_since);
+            const int n = it.size();
+            const int skin = (int) id(skin_select).active_index().value_or(0);
+            const uint32_t rgb = reactor::rgb_of(state, skin);
+
+            // Position of the load comet. Kept between frames so a speed change does not jump.
+            static float load_head = 0.0f;
+            static uint32_t last_frame = 0;
+            const uint32_t dt = now - last_frame;
+            last_frame = now;
+
+            for (int i = 0; i < n; i++) {
+              float k = 0.0f;
+              switch (state) {
+                case reactor::IDLE: {
+                  // Boot-up: pixels come on one by one at 30%, then fade to a solid 10%.
+                  const uint32_t awake = now - id(woke_at);
+                  if (awake < 1500) {
+                    k = (i < (int) ((awake * n) / 1500 + 1)) ? 0.30f : 0.0f;
+                  } else if (awake < 2500) {
+                    k = 0.30f - 0.20f * ((awake - 1500) / 1000.0f);
+                  } else {
+                    k = 0.10f;
+                  }
+                  break;
+                }
+                case reactor::ASLEEP:
+                  // Power-down: fade out over 1.2 s, then stay off.
+                  k = age < 1200 ? 0.6f * (1.0f - age / 1200.0f) : 0.0f;
+                  break;
+                case reactor::ATTENTION:
+                  k = 0.15f + 0.85f * reactor::wave(age, 1200);
+                  break;
+                case reactor::DOOR: {
+                  const uint32_t t = age % 2000;
+                  k = (t < 150 || (t >= 300 && t < 450)) ? 1.0f : 0.08f;
+                  break;
+                }
+                case reactor::PIPELINE_FAILED:
+                  // Sweep for 2 s, then one pixel holds.
+                  if (age < 2000) {
+                    k = reactor::comet(i, age / 60.0f, n, 6.0f);
+                  } else {
+                    k = i == 0 ? 0.5f + 0.5f * reactor::wave(age, 2000) : 0.0f;
+                  }
+                  break;
+                case reactor::TASK_DONE:
+                  // Full ring for 1 s, then eases down to the idle glow as the state ends.
+                  k = age < 1000 ? 1.0f : 1.0f - 0.9f * reactor::ramp(age, 1000, 2000);
+                  break;
+                case reactor::PIPELINE_PASSED:
+                  k = reactor::comet(i, age / 60.0f, n, 6.0f);
+                  break;
+                case reactor::NOTIFY:
+                  k = age < 800 ? 1.0f - age / 800.0f : 0.0f;
+                  break;
+                case reactor::WORKLOG:
+                  // Same steady glow as idle, in the skin colour.
+                  k = 0.10f;
+                  break;
+                case reactor::PIPELINE_RUNNING: {
+                  // Fills as jobs finish. The leading pixel pulses.
+                  const int lit = (reactor::value_of(state) * n + 50) / 100;
+                  if (i < lit) k = 0.7f;
+                  else if (i == lit) k = 0.15f + 0.6f * reactor::wave(age, 1000);
+                  break;
+                }
+                case reactor::LOAD: {
+                  // One turn takes 3 s at 0% load and 0.5 s at 100%.
+                  if (i == 0) {
+                    const float period = 3000.0f - 25.0f * reactor::value_of(state);
+                    load_head += (dt * n) / period;
+                    while (load_head >= n) load_head -= n;
+                  }
+                  k = reactor::comet(i, load_head, n, 8.0f);
+                  break;
+                }
+                default:
+                  k = 0.0f;
+              }
+              it[i] = reactor::scaled(rgb, k);
+            }

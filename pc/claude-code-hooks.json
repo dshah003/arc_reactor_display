@@ -1,0 +1,13 @@
+{
+  "hooks": {
+    "Notification": [
+      { "hooks": [ { "type": "command", "command": "curl -s -o /dev/null -m 2 -X POST http://HA_HOST:8123/api/webhook/reactor-attention" } ] }
+    ],
+    "Stop": [
+      { "hooks": [ { "type": "command", "command": "curl -s -o /dev/null -m 2 -X POST http://HA_HOST:8123/api/webhook/reactor-done" } ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "command": "curl -s -o /dev/null -m 2 -X POST http://HA_HOST:8123/api/webhook/reactor-clear" } ] }
+    ]
+  }
+}

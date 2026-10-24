@@ -1,0 +1,49 @@
+# Pins and drivers. Nothing in here knows about states or pages.
+#
+#   Display  SCL 18, SDA 23, CS 17, DC 21, RST 22   (no BL pin on this module)
+#   Ring     data 16, through the 74AHCT125 and a 330 ohm resistor
+#   Touch    32, one short wire to the metal housing
+
+spi:
+  clk_pin: GPIO18
+  mosi_pin: GPIO23
+
+display:
+  - platform: mipi_spi
+    id: reactor_display
+    model: GC9A01A
+    cs_pin: GPIO17
+    dc_pin: GPIO21
+    reset_pin: GPIO22
+    # 20 MHz is safe on breadboard wires. Try 40MHz once it is soldered.
+    data_rate: 20MHz
+    # If colours look like a photo negative, change this to false.
+    invert_colors: true
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: reactor_ring
+    name: "Reactor ring"
+    pin: GPIO16
+    num_leds: 16
+    chipset: WS2812
+    channel_colors: GRB
+    # Caps every pixel at 30% so the whole build stays within one USB port.
+    color_correct: [30%, 30%, 30%]
+    # Linear output. ESPHome applies gamma after the cap and brightness, and the
+    # default 2.8 crushed every lit channel to 1/255, so all colours looked white.
+    gamma_correct: 1.0
+    default_transition_length: 0s
+    restore_mode: RESTORE_DEFAULT_ON
+
+esp32_touch:
+  # Set to true to print raw touch readings in the log, then tune the threshold.
+  setup_mode: false
+
+binary_sensor:
+  - platform: esp32_touch
+    id: housing_touch
+    name: "Housing touch"
+    pin: GPIO32
+    # Starting value. See "Tune the touch threshold" in the README.
+    threshold: 1000
