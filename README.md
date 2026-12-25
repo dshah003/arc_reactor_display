@@ -2,7 +2,9 @@
 
 A desk arc reactor built from scrap fan motors and a 3D printed stand, turned into a small status display. An ESP32 drives a round TFT at the centre and a 16-pixel NeoPixel ring around it. It runs on its own with power alone, and shows alerts when Home Assistant is reachable.
 
-**Status:** the phase 1 firmware in this repo covers build steps 1 to 6 of the [roadmap](#roadmap). Both configs pass `esphome config` on ESPHome 2026.9.1, and the state logic and ring patterns pass tests on a PC. It has not been compiled for the ESP32 or run on the hardware yet, so expect to fix a few things on the first build.
+<p align="center"><img src="docs/reactor-clock.webp" alt="The reactor on a desk, showing the watch page: 11:44, Sat 24 Oct, inside a cyan ring of 16 lit pixels" width="480"></p>
+
+**Status:** phase 1 is written: the core and watch pages, the ring, the state manager, settings, touch, the clock, night sleep and Home Assistant alerts. Both configs compile on ESPHome 2026.9.1 and run on the board: the display, the ring, Wi-Fi, the core and watch pages, and the alert pages are working, as the photos below show. Still to check on the hardware: the touch threshold (the value in the repo is a placeholder), the frame rate, an hour-long run without Wi-Fi, and the Home Assistant automations, which have not run against a live instance. The ring runs without the 74AHCT125 for now.
 
 ## What it does
 
@@ -18,6 +20,17 @@ Each connection level adds features. Losing a level removes only what it added.
 Planned and not in the firmware yet: data pages (weather, next meeting, workstation gauges, home status, notification counts), the front-door snapshot, the PIR and voice.
 
 ## Hardware
+
+<table>
+  <tr>
+    <td><img src="docs/build-unlit.jpg" alt="The reactor unpowered: copper stator coils around the 16-pixel ring and the round display, on a black 3D printed stand" width="380"></td>
+    <td><img src="docs/build-core.jpg" alt="The reactor powered, at an angle, showing the core page with its point-cloud sphere and the ring lit cyan" width="380"></td>
+  </tr>
+  <tr>
+    <td align="center">Unpowered: the stator, ring and display on the printed stand</td>
+    <td align="center">Running: the core page and the idle ring</td>
+  </tr>
+</table>
 
 | Part | Role | Notes |
 | --- | --- | --- |
@@ -216,7 +229,7 @@ data:
   value: 0
 ```
 
-The ring should pulse amber and the display should show a bell and "CLAUDE". Tap the housing to clear it.
+The ring should pulse amber and the display should show a bell, "CLAUDE" and "needs you", as in the `attention` photo under [States](#states). Tap the housing to clear it.
 
 ### 10. Connect Claude Code
 
@@ -243,6 +256,19 @@ The Home Assistant automations have not been run against a live instance yet.
 ### States
 
 The highest-priority active state wins on both the display and the ring. A `timeout_s` of 0 uses the default.
+
+<table>
+  <tr>
+    <td><img src="docs/state-attention.webp" alt="The attention page: a bell, CLAUDE and needs you inside a yellow ring" width="250"></td>
+    <td><img src="docs/state-done.webp" alt="The task done page: a tick and DONE inside a green ring, with the pixels lit green" width="250"></td>
+    <td><img src="docs/state-idle-amber.webp" alt="The watch page in the Amber skin: 11:58, Sat 24 Oct" width="250"></td>
+  </tr>
+  <tr>
+    <td align="center"><code>attention</code></td>
+    <td align="center"><code>task_done</code></td>
+    <td align="center"><code>idle</code>, watch page, Amber skin</td>
+  </tr>
+</table>
 
 | Priority | State | Display | Ring | Ends when |
 | --- | --- | --- | --- | --- |
@@ -321,12 +347,5 @@ arc-reactor/
   docs/
     wiring.png              schematic
     wiring.svg              editable schematic
+    *.jpg, *.webp           photos of the build and its pages
 ```
-
-
-## Known limits
-
-- **The sleep schedule needs the clock.** The board has no battery-backed clock. After each power-up it needs Wi-Fi once to learn the time, and until then it stays awake.
-- **Frame rate is unmeasured.** The core page is a thin-line HUD with a rotating point-cloud sphere in the middle. The rings draw in over 1.5 s, move for about 20 s with an ease-out and then settle; the cloud keeps turning slowly (5 fps once settled). Any return to the core page restarts it. If it stutters, raise `data_rate` to 40MHz once the wiring is soldered, or slow the animation in `packages/screens.yaml`.
-- **No PSRAM.** The display uses a quarter-screen draw buffer. The front-door snapshot will need a small image to fit in RAM.
-- **Skins change colour only.** The arc geometry is the same for every skin.
